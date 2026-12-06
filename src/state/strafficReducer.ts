@@ -32,8 +32,10 @@ import type {
   ProtocolType,
   SystemConfig,
   ThreatIntelRecord,
+  TrackedConnection,
   TrafficBaseline,
   ValidationSuiteReport,
+  WebSocketTelemetryFrame,
   WindowMetrics,
 } from '../types/straffic';
 
@@ -49,6 +51,7 @@ export interface StrafficState {
   config: SystemConfig;
   baseline: TrafficBaseline;
   windowMetrics: WindowMetrics;
+  connections: TrackedConnection[];
   packets: OriginTaggedPacket[];
   alerts: OriginTaggedAlert[];
   incidents: OriginTaggedIncident[];
@@ -67,6 +70,7 @@ export type StrafficAction =
   | { type: 'CHANGE_MODE'; mode: OperationalMode; now?: number }
   | { type: 'TOGGLE_STREAM'; active?: boolean }
   | { type: 'MANUAL_BLOCK'; ip: string; reason: string; durationMinutes: number; now?: number }
+  | { type: 'RECORD_REAL_BLOCK_RESULT'; ip: string; reason: string; durationMinutes: number; ok?: boolean; verified: boolean; executed: boolean; ruleId?: string; commandPreview?: string; detail: string; now?: number }
   | { type: 'APPROVE_BLOCK'; blockId: string; now?: number }
   | { type: 'REJECT_BLOCK'; blockId: string; now?: number }
   | { type: 'ROLLBACK_BLOCK'; blockId: string; now?: number }
@@ -79,9 +83,15 @@ export type StrafficAction =
   | { type: 'UPDATE_INTEL_LIST_TYPE'; ip: string; listType: ThreatIntelRecord['listType'] }
   | { type: 'UPDATE_CONFIG'; patch: Partial<SystemConfig> }
   | { type: 'RUN_VALIDATION_SUITE' }
+  | {
+      type: 'HYDRATE_REAL_STATE';
+      payload: Partial<Omit<StrafficState, 'config'>> & { config?: Partial<SystemConfig> };
+    }
+  | { type: 'INGEST_WS_FRAME'; frame: WebSocketTelemetryFrame; now?: number }
+  | { type: 'SET_FEEDBACK'; kind: 'info' | 'warning' | 'error' | 'success'; text: string }
   | { type: 'CLEAR_FEEDBACK' };
 
-export const INITIAL_SYSTEM_CONFIG: SystemConfig = {
+export const INITIAL_DEMO_CONFIG: SystemConfig = {
   mode: 'PREVENTION',
   interfaceName: 'Ethernet0 (Lab Sensor)',
   availableInterfaces: [
@@ -98,6 +108,21 @@ export const INITIAL_SYSTEM_CONFIG: SystemConfig = {
   suspiciousPorts: [23, 1337, 4444, 5555, 6667, 31337],
   captureActive: true,
   hostIp: '192.168.1.10',
+  gatewayIp: '192.168.1.1',
+};
+
+export const INITIAL_REAL_CONFIG: SystemConfig = {
+  mode: 'DETECTION',
+  interfaceName: '',
+  availableInterfaces: [],
+  autoBlockMinScore: 75,
+  autoBlockMinConfidence: 0.8,
+  defaultBlockDurationMin: 30,
+  analystApprovalRequired: true,
+  protectedIps: ['127.0.0.1'],
+  suspiciousPorts: [23, 1337, 4444, 5555, 6667, 31337],
+  captureActive: false,
+  hostIp: '127.0.0.1',
   gatewayIp: '192.168.1.1',
 };
 
@@ -248,10 +273,27 @@ function processPacketBatch(
     );
 
     if (decision.block) {
-      nextBlocks = [{ ...decision.block, origin }, ...nextBlocks];
+      // Never mark a simulated or unverified block as VERIFIED_ACTIVE
+      const safeBlock: OriginTaggedBlock = {
+        ...decision.block,
+        status:
+          decision.block.status === 'VERIFIED_ACTIVE'
+            ? 'SIMULATED_POLICY'
+            : decision.block.status,
+        verifiedAt: null,
+        origin,
+      };
+      nextBlocks = [safeBlock, ...nextBlocks];
     }
     if (decision.auditLog) {
-      nextLogs = [decision.auditLog, ...nextLogs];
+      const safeLog: DefensiveActionLog = {
+        ...decision.auditLog,
+        outcome:
+          decision.auditLog.outcome === 'SUCCESS'
+            ? 'SIMULATED_ONLY'
+            : decision.auditLog.outcome,
+      };
+      nextLogs = [safeLog, ...nextLogs];
     }
 
     return enrichedAlert;
@@ -283,14 +325,14 @@ function processPacketBatch(
   };
 }
 
+/**
+ * DEMO MODE initial state — contains explicitly tagged SIMULATED sample data
+ * and scenario-based baseline metrics for demonstration and offline PCAP testing.
+ */
 export function createInitialStrafficState(now = Date.now()): StrafficState {
   const baseline = createInitialBaseline();
   const rules = DEFAULT_DETECTION_RULES.map((r) => ({ ...r, updatedAt: now - 3600_000 }));
   const intelRecords = DEFAULT_THREAT_INTEL.map((r) => ({ ...r }));
-
-  // Build deterministic initial lab timeline (last 8 intervals)
-  const timeline: TimelineBucket[] = [];
-  let packets: OriginTaggedPacket[] = [];
 
   const baselineSeed: Array<{ offsetSec: number; scenario: ScenarioId }> = [
     { offsetSec: 180, scenario: 'NORMAL_BASELINE' },
@@ -304,17 +346,18 @@ export function createInitialStrafficState(now = Date.now()): StrafficState {
   ];
 
   let state: StrafficState = {
-    config: { ...INITIAL_SYSTEM_CONFIG },
+    config: { ...INITIAL_DEMO_CONFIG },
     baseline,
     windowMetrics: analyzeTrafficWindow([], 10_000, now),
-    packets,
+    connections: [],
+    packets: [],
     alerts: [],
     incidents: [],
     firewallBlocks: [],
     defensiveLogs: [],
     rules,
     intelRecords,
-    timeline,
+    timeline: [],
     validationReport: null,
     streamActive: false,
     lastFeedback: null,
@@ -324,8 +367,8 @@ export function createInitialStrafficState(now = Date.now()): StrafficState {
     const t = now - step.offsetSec * 1000;
     const batch = generateScenarioPackets(step.scenario, {
       baseTime: t,
-      interfaceName: INITIAL_SYSTEM_CONFIG.interfaceName,
-      hostIp: INITIAL_SYSTEM_CONFIG.hostIp,
+      interfaceName: INITIAL_DEMO_CONFIG.interfaceName,
+      hostIp: INITIAL_DEMO_CONFIG.hostIp,
     });
     state = processPacketBatch(state, batch, 'SIMULATED', t);
   }
@@ -339,12 +382,154 @@ export function createInitialStrafficState(now = Date.now()): StrafficState {
   return state;
 }
 
+/**
+ * REAL MODE initial state — zero simulated alerts, zero fake packets, zero mock rules.
+ * Populated exclusively from the Python FastAPI + Scapy + SQLite backend.
+ */
+export function createInitialRealState(now = Date.now()): StrafficState {
+  return {
+    config: { ...INITIAL_REAL_CONFIG },
+    baseline: {
+      sampleWindows: 0,
+      meanPacketsPerSec: 0,
+      stdPacketsPerSec: 2.0,
+      meanBytesPerSec: 0,
+      meanConnectionsPerMin: 0,
+      stdConnectionsPerMin: 4.0,
+      lastUpdated: now,
+    },
+    windowMetrics: {
+      windowStart: now - 10_000,
+      windowEnd: now,
+      packetsPerSec: 0,
+      bytesPerSec: 0,
+      inboundPackets: 0,
+      outboundPackets: 0,
+      activeConnections: 0,
+      protocolCounts: { TCP: 0, UDP: 0, ICMP: 0, ARP: 0, DNS: 0, AUTH: 0 },
+      topSources: [],
+    },
+    connections: [],
+    packets: [],
+    alerts: [],
+    incidents: [],
+    firewallBlocks: [],
+    defensiveLogs: [],
+    rules: DEFAULT_DETECTION_RULES.map((r) => ({ ...r, autoBlockEligible: false, updatedAt: now })),
+    intelRecords: [],
+    timeline: [],
+    validationReport: null,
+    streamActive: false,
+    lastFeedback: null,
+  };
+}
+
 export function strafficReducer(state: StrafficState, action: StrafficAction): StrafficState {
   const now = 'now' in action && action.now ? action.now : Date.now();
 
   switch (action.type) {
     case 'INJECT_PACKETS':
       return processPacketBatch(state, action.packets, action.origin, now, action.label);
+
+    case 'HYDRATE_REAL_STATE': {
+      const { config: configPatch, rules, windowMetrics, baseline, ...rest } = action.payload;
+      return {
+        ...state,
+        ...rest,
+        rules: rules && rules.length > 0 ? rules : state.rules,
+        windowMetrics: windowMetrics ?? state.windowMetrics,
+        baseline: baseline ?? state.baseline,
+        config: configPatch ? { ...state.config, ...configPatch } : state.config,
+      };
+    }
+
+    case 'INGEST_WS_FRAME': {
+      const frame = action.frame;
+      if (frame.type === 'ENGINE_STATUS') {
+        return {
+          ...state,
+          streamActive: frame.captureRunning,
+          config: {
+            ...state.config,
+            captureActive: frame.captureRunning,
+            interfaceName: frame.activeInterface ?? state.config.interfaceName,
+          },
+        };
+      }
+      if (frame.type === 'PACKET_BATCH') {
+        const incoming = frame.packets.map((p) => ({ ...p, origin: 'LIVE_BACKEND' as const }));
+        const nextPackets = [...incoming.reverse(), ...state.packets].slice(0, 450);
+        const nextTimeline = appendTimelinePoint(state.timeline, incoming, 0, now);
+        return {
+          ...state,
+          packets: nextPackets,
+          timeline: nextTimeline,
+        };
+      }
+      if (frame.type === 'TRAFFIC_STATS') {
+        const nextPoint: TimelineBucket = {
+          label: formatTimeLabel(now),
+          inboundPackets: frame.metrics.inboundPackets,
+          outboundPackets: frame.metrics.outboundPackets,
+          alerts: 0,
+          bytes: Math.round(frame.metrics.bytesPerSec),
+        };
+        return {
+          ...state,
+          windowMetrics: frame.metrics,
+          baseline: frame.baseline,
+          connections: frame.connections,
+          timeline: [...state.timeline.slice(-15), nextPoint],
+        };
+      }
+      if (frame.type === 'SECURITY_ALERT') {
+        const incoming = frame.alerts.map((a) => ({ ...a, origin: 'LIVE_BACKEND' as const }));
+        const nextAlerts = [...incoming, ...state.alerts].slice(0, 200);
+        const nextTimeline =
+          incoming.length > 0
+            ? state.timeline.length > 0
+              ? state.timeline.map((pt, idx) =>
+                  idx === state.timeline.length - 1
+                    ? { ...pt, alerts: pt.alerts + incoming.length }
+                    : pt
+                )
+              : [
+                  {
+                    label: formatTimeLabel(now),
+                    inboundPackets: 0,
+                    outboundPackets: 0,
+                    alerts: incoming.length,
+                    bytes: 0,
+                  },
+                ]
+            : state.timeline;
+        return {
+          ...state,
+          alerts: nextAlerts,
+          incidents: frame.incidents ? [...frame.incidents, ...state.incidents] : state.incidents,
+          timeline: nextTimeline,
+          lastFeedback:
+            incoming.length > 0
+              ? {
+                  kind: 'warning',
+                  text: `Live Python detection: ${incoming[0].category} from ${incoming[0].srcIp} (Risk ${incoming[0].riskScore}/100).`,
+                }
+              : state.lastFeedback,
+        };
+      }
+      if (frame.type === 'CAPTURE_STATUS') {
+        return {
+          ...state,
+          streamActive: frame.captureRunning,
+          config: {
+            ...state.config,
+            captureActive: frame.captureRunning,
+            interfaceName: frame.interfaceName ?? state.config.interfaceName,
+          },
+        };
+      }
+      return state;
+    }
 
     case 'CHANGE_MODE': {
       if (state.config.mode === action.mode) return state;
@@ -367,7 +552,7 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
           kind: 'info',
           text:
             action.mode === 'PREVENTION'
-              ? 'Operational mode set to PREVENTION (automated policy queuing/enforcement active).'
+              ? 'Operational mode set to PREVENTION (automated host blocking remains disabled in Phase 1–3; proposals require verification).'
               : action.mode === 'LEARNING'
                 ? 'Operational mode set to LEARNING (baseline calibration only; firewall changes disabled).'
                 : 'Operational mode set to DETECTION (alert-only passive monitoring).',
@@ -383,7 +568,7 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         lastFeedback: {
           kind: 'info',
           text: nextActive
-            ? 'Simulated lab packet stream started (marked SIMULATED).'
+            ? 'Simulated lab packet stream started (DEMO MODE · SIMULATED).'
             : 'Simulated lab packet stream paused.',
         },
       };
@@ -412,14 +597,18 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
       }
 
       const duplicate = state.firewallBlocks.find(
-        (b) => b.ip === cleanIp && (b.status === 'VERIFIED_ACTIVE' || b.status === 'PENDING_APPROVAL')
+        (b) =>
+          b.ip === cleanIp &&
+          (b.status === 'VERIFIED_ACTIVE' ||
+            b.status === 'SIMULATED_POLICY' ||
+            b.status === 'PENDING_APPROVAL')
       );
       if (duplicate) {
         return {
           ...state,
           lastFeedback: {
             kind: 'warning',
-            text: `An active or pending policy rule already exists for ${cleanIp}.`,
+            text: `A policy rule already exists for ${cleanIp}.`,
           },
         };
       }
@@ -431,15 +620,15 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         id: ruleId,
         ip: cleanIp,
         reason: action.reason.trim() || 'Manual SOC analyst containment policy',
-        status: 'VERIFIED_ACTIVE',
+        status: 'SIMULATED_POLICY',
         backend: 'WIN_DEFENDER_SIM_POLICY',
         durationMinutes: duration,
         createdAt: now,
         expiresAt: now + duration * 60_000,
-        verifiedAt: now,
+        verifiedAt: null,
         alertId: null,
         incidentId: null,
-        createdBy: 'SOC Analyst (Simulated Policy)',
+        createdBy: 'SOC Analyst (Demo Sandbox)',
         commandPreview,
         origin: 'SIMULATED',
       };
@@ -448,9 +637,9 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         timestamp: now,
         actionType: 'MANUAL_BLOCK',
         targetIp: cleanIp,
-        reason: `Created simulated Defender Firewall policy (${duration}m): ${block.reason}`,
-        source: 'Manual Analyst Block',
-        outcome: 'SUCCESS',
+        reason: `Simulated policy preview staged (${duration}m, host firewall untouched): ${block.reason}`,
+        source: 'Manual Analyst Block (DEMO)',
+        outcome: 'SIMULATED_ONLY',
         alertId: null,
         firewallRuleId: ruleId,
       };
@@ -459,8 +648,59 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         firewallBlocks: [block, ...state.firewallBlocks],
         defensiveLogs: [log, ...state.defensiveLogs],
         lastFeedback: {
-          kind: 'success',
-          text: `Policy rule staged for ${cleanIp} (WIN_DEFENDER_SIM_POLICY — live OS execution requires Windows FastAPI Phase 2).`,
+          kind: 'info',
+          text: `Simulated policy staged for ${cleanIp} (SIMULATED_POLICY — host firewall not modified).`,
+        },
+      };
+    }
+
+    case 'RECORD_REAL_BLOCK_RESULT': {
+      const cleanIp = action.ip.trim();
+      const ruleId = action.ruleId ?? `blk-real-${now}`;
+      const status = action.verified ? 'VERIFIED_ACTIVE' : 'UNVERIFIED';
+      const outcome = action.verified
+        ? 'SUCCESS'
+        : action.ok === false
+          ? 'FAILED'
+          : 'UNVERIFIED';
+      const commandPreview = action.commandPreview ?? `New-NetFirewallRule -RemoteAddress ${cleanIp} -Action Block`;
+
+      const block: OriginTaggedBlock = {
+        id: ruleId,
+        ip: cleanIp,
+        reason: action.reason,
+        status,
+        backend: action.verified ? 'WIN_DEFENDER_LIVE' : 'WIN_DEFENDER_DRY_RUN',
+        durationMinutes: action.durationMinutes,
+        createdAt: now,
+        expiresAt: now + action.durationMinutes * 60_000,
+        verifiedAt: action.verified ? now : null,
+        alertId: null,
+        incidentId: null,
+        createdBy: action.verified ? 'Windows Defender Verified' : 'FastAPI Dry-Run Validator',
+        commandPreview,
+        origin: 'LIVE_BACKEND',
+      };
+
+      const log: DefensiveActionLog = {
+        id: `act-real-${now}`,
+        timestamp: now,
+        actionType: 'MANUAL_BLOCK',
+        targetIp: cleanIp,
+        reason: action.detail,
+        source: 'FastAPI Firewall Adapter',
+        outcome,
+        alertId: null,
+        firewallRuleId: ruleId,
+      };
+
+      return {
+        ...state,
+        firewallBlocks: [block, ...state.firewallBlocks],
+        defensiveLogs: [log, ...state.defensiveLogs],
+        lastFeedback: {
+          kind: action.verified ? 'success' : 'warning',
+          text: action.detail,
         },
       };
     }
@@ -479,9 +719,9 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         b.id === action.blockId
           ? {
               ...b,
-              status: 'VERIFIED_ACTIVE' as const,
-              verifiedAt: now,
-              createdBy: `${b.createdBy} · Approved`,
+              status: 'SIMULATED_POLICY' as const,
+              verifiedAt: null,
+              createdBy: `${b.createdBy} · Approved (Simulated)`,
             }
           : b
       );
@@ -490,9 +730,9 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         timestamp: now,
         actionType: 'APPROVAL_GRANTED',
         targetIp: target.ip,
-        reason: `Analyst approved queued containment rule ${target.id}.`,
-        source: 'IPS Approval Queue',
-        outcome: 'SUCCESS',
+        reason: `Analyst approved simulated policy proposal ${target.id} (not enforced on OS firewall).`,
+        source: 'IPS Approval Queue (DEMO)',
+        outcome: 'SIMULATED_ONLY',
         alertId: target.alertId,
         firewallRuleId: target.id,
       };
@@ -501,8 +741,8 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         firewallBlocks: nextBlocks,
         defensiveLogs: [log, ...state.defensiveLogs],
         lastFeedback: {
-          kind: 'success',
-          text: `Approved policy rule for ${target.ip}.`,
+          kind: 'info',
+          text: `Approved simulated policy preview for ${target.ip} (host firewall untouched).`,
         },
       };
     }
@@ -524,7 +764,7 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
           ? `Rolled back policy rule ${target.id} for ${target.ip}.`
           : `Analyst rejected queued block proposal for ${target.ip}.`,
         source: 'Active Defence Console',
-        outcome: 'SUCCESS',
+        outcome: target.origin === 'SIMULATED' ? 'SIMULATED_ONLY' : 'SUCCESS',
         alertId: target.alertId,
         firewallRuleId: target.id,
       };
@@ -664,6 +904,9 @@ export function strafficReducer(state: StrafficState, action: StrafficAction): S
         },
       };
     }
+
+    case 'SET_FEEDBACK':
+      return { ...state, lastFeedback: { kind: action.kind, text: action.text } };
 
     case 'CLEAR_FEEDBACK':
       return { ...state, lastFeedback: null };

@@ -1,8 +1,31 @@
+# Node.js & build outputs
 node_modules/
 build/
 dist/
 coverage/
+server.js
+
+# Python environments & caches
+.venv/
+venv/
+backend/.venv/
+backend/venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# SQLite databases & WAL/SHM journal files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Test / Playwright / OS / logs / env
+.playwright-cli/
 .DS_Store
+Thumbs.db
 *.log
 .env*
 !.env.example

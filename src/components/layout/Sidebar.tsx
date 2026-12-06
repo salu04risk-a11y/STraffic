@@ -67,7 +67,9 @@ interface SidebarProps {
     pendingBlocks: number;
     openIncidents: number;
   };
+  runMode: 'DEMO' | 'REAL';
   backendConnected: boolean;
+  wsConnected: boolean;
 }
 
 export function Sidebar({
@@ -76,7 +78,9 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   counts,
+  runMode,
   backendConnected,
+  wsConnected,
 }: SidebarProps) {
   const groups: NavItemSpec['group'][] = ['Monitoring', 'Defence', 'Operations', 'Platform'];
 
@@ -170,14 +174,30 @@ export function Sidebar({
       <div className="p-4 border-t border-slate-800/80 text-xs space-y-1 shrink-0">
         <div className="flex items-center justify-between text-slate-400">
           <span>Engine Link</span>
-          <span className={backendConnected ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
-            {backendConnected ? 'FastAPI Online' : 'Sandbox Mode'}
+          <span
+            className={
+              runMode === 'DEMO'
+                ? 'text-amber-300 font-medium'
+                : backendConnected
+                  ? 'text-emerald-400 font-medium'
+                  : 'text-red-400 font-medium'
+            }
+          >
+            {runMode === 'DEMO'
+              ? 'DEMO MODE'
+              : backendConnected
+                ? wsConnected
+                  ? 'REAL · WS LIVE'
+                  : 'REAL · REST'
+                : 'REAL · OFFLINE'}
           </span>
         </div>
         <div className="text-[11px] text-slate-500 leading-snug">
-          {backendConnected
-            ? 'Connected to local Python engine'
-            : 'Simulated data & local PCAP parser'}
+          {runMode === 'DEMO'
+            ? 'Simulated scenarios & local PCAP parser'
+            : backendConnected
+              ? 'Live Python Scapy + SQLite telemetry'
+              : 'Start FastAPI (:8000) for real capture'}
         </div>
       </div>
     </div>

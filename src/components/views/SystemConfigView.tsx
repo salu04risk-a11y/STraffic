@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { FASTAPI_ENDPOINTS } from '../../services/apiClient';
 import type { BackendConnectionState, SystemConfig } from '../../types/straffic';
 import type { StrafficState } from '../../state/strafficReducer';
@@ -23,6 +23,18 @@ export function SystemConfigView({
   const [suspiciousPortsText, setSuspiciousPortsText] = useState(
     state.config.suspiciousPorts.join(', ')
   );
+
+  useEffect(() => {
+    setUrlInput(backend.apiUrl);
+  }, [backend.apiUrl]);
+
+  useEffect(() => {
+    setProtectedIpsText(state.config.protectedIps.join(', '));
+  }, [state.config.protectedIps]);
+
+  useEffect(() => {
+    setSuspiciousPortsText(state.config.suspiciousPorts.join(', '));
+  }, [state.config.suspiciousPorts]);
 
   const handleTestBackend = async (e: FormEvent) => {
     e.preventDefault();
@@ -96,11 +108,56 @@ export function SystemConfigView({
           {backend.backendInfo && (
             <div className="font-mono text-[11px] text-slate-400">
               SQLite Ready: {String(backend.backendInfo.sqlite_ready)} · Scapy Installed:{' '}
-              {String(backend.backendInfo.scapy_available)} · Live Capture Phase 2:{' '}
-              {String(backend.backendInfo.scapy_capture_implemented)}
+              {String(backend.backendInfo.scapy_available)} · Live Capture Active:{' '}
+              {String(backend.captureRunning)} · WebSocket:{' '}
+              {backend.wsConnected ? 'CONNECTED' : 'IDLE/DISCONNECTED'}
             </div>
           )}
         </div>
+
+        {backend.interfaces.length > 0 && (
+          <div className="border border-slate-800/80 rounded-md overflow-hidden">
+            <div className="px-3 py-2 bg-[#080D18] border-b border-slate-800 text-[11px] font-medium text-slate-400">
+              Discovered Host Network Adapters ({backend.interfaces.length})
+            </div>
+            <div className="overflow-x-auto max-h-48 overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[#060A13] border-b border-slate-800 text-[11px] text-slate-400">
+                  <tr>
+                    <th className="py-2 px-3">Adapter</th>
+                    <th className="py-2 px-3">IPv4</th>
+                    <th className="py-2 px-3">MAC</th>
+                    <th className="py-2 px-3">Description</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {backend.interfaces.map((iface) => (
+                    <tr key={iface.name} className="hover:bg-slate-900/40">
+                      <td className="py-2 px-3 font-mono text-cyan-300 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateConfig({ interfaceName: iface.name })}
+                          className="hover:underline text-left"
+                        >
+                          {iface.name}
+                        </button>
+                      </td>
+                      <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">
+                        {iface.ipv4 ?? '—'}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-slate-400 whitespace-nowrap">
+                        {iface.mac ?? '—'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-400 truncate max-w-xs">
+                        {iface.description}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Sensor & Safeguard Configuration */}
@@ -120,11 +177,15 @@ export function SystemConfigView({
               onChange={(e) => onUpdateConfig({ interfaceName: e.target.value })}
               className="w-full bg-[#060A13] border border-slate-700/80 rounded-md px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
             >
-              {state.config.availableInterfaces.map((iface) => (
-                <option key={iface} value={iface}>
-                  {iface}
-                </option>
-              ))}
+              {state.config.availableInterfaces.length === 0 ? (
+                <option value="">No host adapters discovered yet</option>
+              ) : (
+                state.config.availableInterfaces.map((iface) => (
+                  <option key={iface} value={iface}>
+                    {iface}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 

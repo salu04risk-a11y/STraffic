@@ -25,14 +25,22 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const {
+    runMode,
+    switchRunMode,
     state,
     dispatch,
     backend,
     checkBackend,
+    toggleLiveCapture,
     injectScenario,
     importPcapBytes,
     changeMode,
     manualBlock,
+    updateIncidentStatus,
+    updateRule,
+    toggleRule,
+    markFalsePositive,
+    addIntelRecords,
   } = useStrafficStore();
 
   const activeAlertsCount = state.alerts.filter((a) => !a.falsePositive).length;
@@ -55,20 +63,31 @@ export default function App() {
           pendingBlocks: pendingBlocksCount,
           openIncidents: openIncidentsCount,
         }}
+        runMode={runMode}
         backendConnected={backend.connected}
+        wsConnected={backend.wsConnected}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           activeSection={activeSection}
+          runMode={runMode}
+          onRunModeChange={(next) => {
+            void switchRunMode(next);
+          }}
           mode={state.config.mode}
           onModeChange={(m) => {
             void changeMode(m);
           }}
           backendConnected={backend.connected}
+          wsConnected={backend.wsConnected}
+          captureRunning={backend.captureRunning}
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onQuickInjectPortScan={() => {
             injectScenario('SYN_FLOOD', 'Quick Threat Test (SYN Flood)');
+          }}
+          onToggleLiveCapture={() => {
+            void toggleLiveCapture();
           }}
         />
 
@@ -101,7 +120,10 @@ export default function App() {
           {activeSection === 'overview' && (
             <OverviewView
               state={state}
+              runMode={runMode}
               backendConnected={backend.connected}
+              wsConnected={backend.wsConnected}
+              captureRunning={backend.captureRunning}
               onNavigate={setActiveSection}
             />
           )}
@@ -109,7 +131,14 @@ export default function App() {
           {activeSection === 'live-monitor' && (
             <LiveMonitorView
               state={state}
+              runMode={runMode}
+              backendConnected={backend.connected}
+              wsConnected={backend.wsConnected}
+              captureRunning={backend.captureRunning}
               onToggleStream={() => dispatch({ type: 'TOGGLE_STREAM' })}
+              onToggleLiveCapture={() => {
+                void toggleLiveCapture();
+              }}
               onInjectScenario={(scenario) => injectScenario(scenario)}
               onImportPcap={importPcapBytes}
             />
@@ -118,9 +147,9 @@ export default function App() {
           {activeSection === 'threat-detection' && (
             <ThreatDetectionView
               state={state}
-              onMarkFalsePositive={(alertId, value) =>
-                dispatch({ type: 'MARK_FALSE_POSITIVE', alertId, value })
-              }
+              onMarkFalsePositive={(alertId, value) => {
+                void markFalsePositive(alertId, value);
+              }}
               onEscalateToIncident={(alertId) =>
                 dispatch({ type: 'ESCALATE_ALERT', alertId })
               }
@@ -142,6 +171,7 @@ export default function App() {
           {activeSection === 'active-defence' && (
             <ActiveDefenceView
               state={state}
+              runMode={runMode}
               backendConnected={backend.connected}
               onManualBlock={(ip, reason, durationMinutes) => {
                 void manualBlock(ip, reason, durationMinutes);
@@ -153,7 +183,9 @@ export default function App() {
           {activeSection === 'threat-intel' && (
             <ThreatIntelView
               state={state}
-              onAddRecords={(records) => dispatch({ type: 'ADD_INTEL_RECORDS', records })}
+              onAddRecords={(records) => {
+                void addIntelRecords(records);
+              }}
               onUpdateListType={(ip, listType) =>
                 dispatch({ type: 'UPDATE_INTEL_LIST_TYPE', ip, listType })
               }
@@ -163,9 +195,9 @@ export default function App() {
           {activeSection === 'incident-management' && (
             <IncidentManagementView
               state={state}
-              onUpdateStatus={(incidentId, status, note) =>
-                dispatch({ type: 'UPDATE_INCIDENT_STATUS', incidentId, status, note })
-              }
+              onUpdateStatus={(incidentId, status, note) => {
+                void updateIncidentStatus(incidentId, status, note);
+              }}
             />
           )}
 
@@ -179,10 +211,12 @@ export default function App() {
           {activeSection === 'detection-rules' && (
             <DetectionRulesView
               state={state}
-              onToggleRule={(ruleId) => dispatch({ type: 'TOGGLE_RULE', ruleId })}
-              onUpdateRule={(ruleId, patch) =>
-                dispatch({ type: 'UPDATE_RULE', ruleId, patch })
-              }
+              onToggleRule={(ruleId) => {
+                void toggleRule(ruleId);
+              }}
+              onUpdateRule={(ruleId, patch) => {
+                void updateRule(ruleId, patch);
+              }}
             />
           )}
 

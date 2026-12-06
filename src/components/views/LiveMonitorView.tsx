@@ -9,7 +9,12 @@ import { StatTile } from '../common/StatTile';
 
 interface LiveMonitorViewProps {
   state: StrafficState;
+  runMode: 'DEMO' | 'REAL';
+  backendConnected: boolean;
+  wsConnected: boolean;
+  captureRunning: boolean;
   onToggleStream: () => void;
+  onToggleLiveCapture: () => void;
   onInjectScenario: (scenario: ScenarioId) => void;
   onImportPcap: (bytes: Uint8Array, fileName: string) => number;
 }
@@ -27,7 +32,12 @@ const SCENARIO_OPTIONS: Array<{ id: ScenarioId; label: string }> = [
 
 export function LiveMonitorView({
   state,
+  runMode,
+  backendConnected,
+  wsConnected,
+  captureRunning,
   onToggleStream,
+  onToggleLiveCapture,
   onInjectScenario,
   onImportPcap,
 }: LiveMonitorViewProps) {
@@ -72,43 +82,68 @@ export function LiveMonitorView({
       {/* Control Toolbar */}
       <div className="bg-[#0B1220] border border-slate-800/80 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onToggleStream}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-              state.streamActive
-                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25'
-                : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
-            }`}
-          >
-            {state.streamActive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            {state.streamActive ? 'Pause Lab Stream' : 'Start Lab Stream'}
-          </button>
+          {runMode === 'DEMO' ? (
+            <>
+              <button
+                type="button"
+                onClick={onToggleStream}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  state.streamActive
+                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25'
+                    : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                }`}
+              >
+                {state.streamActive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {state.streamActive ? 'Pause Lab Stream' : 'Start Lab Stream'}
+              </button>
 
-          <div className="flex items-center gap-2">
-            <label htmlFor="scenario-select" className="sr-only">
-              Select traffic scenario
-            </label>
-            <select
-              id="scenario-select"
-              value={selectedScenario}
-              onChange={(e) => setSelectedScenario(e.target.value as ScenarioId)}
-              className="bg-[#060A13] border border-slate-700/80 rounded-md px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-            >
-              {SCENARIO_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => onInjectScenario(selectedScenario)}
-              className="px-3 py-2 rounded-md border border-slate-700 hover:border-cyan-500/50 text-xs font-medium text-slate-200 hover:text-cyan-300 transition-colors whitespace-nowrap"
-            >
-              Inject Scenario
-            </button>
-          </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="scenario-select" className="sr-only">
+                  Select traffic scenario
+                </label>
+                <select
+                  id="scenario-select"
+                  value={selectedScenario}
+                  onChange={(e) => setSelectedScenario(e.target.value as ScenarioId)}
+                  className="bg-[#060A13] border border-slate-700/80 rounded-md px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                >
+                  {SCENARIO_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onInjectScenario(selectedScenario)}
+                  className="px-3 py-2 rounded-md border border-slate-700 hover:border-cyan-500/50 text-xs font-medium text-slate-200 hover:text-cyan-300 transition-colors whitespace-nowrap"
+                >
+                  Inject Scenario
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={onToggleLiveCapture}
+                disabled={!backendConnected}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  captureRunning
+                    ? 'bg-red-500/15 text-red-300 border border-red-500/35 hover:bg-red-500/25'
+                    : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                }`}
+              >
+                {captureRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {captureRunning ? 'Stop Live Scapy Capture' : 'Start Live Scapy Capture'}
+              </button>
+              <span className="text-xs font-mono text-slate-400">
+                {backendConnected
+                  ? `Adapter: ${state.config.interfaceName || 'Unselected'} · WS: ${wsConnected ? 'LIVE' : 'CONNECTING'}`
+                  : 'FastAPI offline — start Windows backend on port 8000'}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -130,13 +165,15 @@ export function LiveMonitorView({
             <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
             Upload .pcap
           </button>
-          <button
-            type="button"
-            onClick={handleLoadBuiltInSamplePcap}
-            className="px-3 py-2 rounded-md border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-300 hover:text-slate-100 transition-colors whitespace-nowrap"
-          >
-            Analyze Sample PCAP
-          </button>
+          {runMode === 'DEMO' && (
+            <button
+              type="button"
+              onClick={handleLoadBuiltInSamplePcap}
+              className="px-3 py-2 rounded-md border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-300 hover:text-slate-100 transition-colors whitespace-nowrap"
+            >
+              Analyze Sample PCAP
+            </button>
+          )}
         </div>
       </div>
 
@@ -157,7 +194,7 @@ export function LiveMonitorView({
         <StatTile
           label="Active Connections"
           value={state.windowMetrics.activeConnections}
-          sublabel={`Interface: ${state.config.interfaceName}`}
+          sublabel={`Interface: ${state.config.interfaceName || 'None selected'}`}
         />
         <StatTile
           label="Captured Buffer"
@@ -342,6 +379,71 @@ export function LiveMonitorView({
           )}
         </aside>
       </div>
+
+      {/* 5-Tuple Connection Tracking (Phase 2 Python Sensor) */}
+      {(runMode === 'REAL' || state.connections.length > 0) && (
+        <section className="bg-[#0B1220] border border-slate-800/80 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between">
+            <h2 className="text-sm font-display font-semibold text-slate-100">
+              5-Tuple Connection Tracking ({state.connections.length})
+            </h2>
+            <span className="text-xs font-mono text-slate-400">
+              Stateful Python TrafficTracker
+            </span>
+          </div>
+          {state.connections.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                title="No Tracked Connections Yet"
+                description="Start Live Scapy Capture in REAL MODE to populate stateful TCP/UDP/ICMP/DNS flow entries."
+              />
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-[260px] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[#080D18] border-b border-slate-800 text-[11px] font-medium text-slate-400">
+                  <tr>
+                    <th className="py-2 px-3">Source</th>
+                    <th className="py-2 px-3">Destination</th>
+                    <th className="py-2 px-3">Proto</th>
+                    <th className="py-2 px-3">State</th>
+                    <th className="py-2 px-3 text-right">Packets</th>
+                    <th className="py-2 px-3 text-right">Bytes</th>
+                    <th className="py-2 px-3 text-right">Last Seen</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {state.connections.slice(0, 60).map((conn) => (
+                    <tr key={conn.key} className="hover:bg-slate-900/40">
+                      <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">
+                        {conn.srcIp}{conn.srcPort ? `:${conn.srcPort}` : ''}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-slate-300 whitespace-nowrap">
+                        {conn.dstIp}{conn.dstPort ? `:${conn.dstPort}` : ''}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-cyan-300 whitespace-nowrap">
+                        {conn.protocol}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-amber-300 whitespace-nowrap">
+                        {conn.state}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-right tabular-nums text-slate-300">
+                        {conn.packetCount}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-right tabular-nums text-slate-300">
+                        {conn.byteCount.toLocaleString()}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-right text-slate-400 whitespace-nowrap">
+                        {new Date(conn.lastSeen).toLocaleTimeString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
